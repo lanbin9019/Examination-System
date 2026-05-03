@@ -117,16 +117,17 @@ const init = async () => {
     FOREIGN KEY (question_id) REFERENCES questions(id)
   )`);
 
-  const result = db.exec(`SELECT id FROM users WHERE username = 'admin'`);
-  if (!result.length || result[0].values.length === 0) {
+  const adminResult = db.exec(`SELECT id FROM users WHERE username = 'admin'`);
+  if (!adminResult.length || adminResult[0].values.length === 0) {
     const hashedPassword = bcrypt.hashSync('admin123', 10);
     const adminId = uuidv4();
     
-    db.run(
-      `INSERT INTO users (id, username, password, role, name, email, created_at) 
-       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
-      [adminId, 'admin', hashedPassword, 'teacher', '系统管理员', 'admin@example.com']
-    );
+    const insertStmt = db.prepare(`
+      INSERT INTO users (id, username, password, role, name, email, created_at) 
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    `);
+    insertStmt.run([adminId, 'admin', hashedPassword, 'teacher', '系统管理员', 'admin@example.com']);
+    insertStmt.free();
     
     console.log('已创建默认管理员用户: admin / admin123');
   }
@@ -149,14 +150,22 @@ const getDb = () => db;
 const run = (sql, params = []) => {
   return new Promise((resolve, reject) => {
     try {
+      if (!db) {
+        return reject(new Error('Database not initialized'));
+      }
+      
       const statement = db.prepare(sql);
-      statement.run(params);
+      if (params && params.length > 0) {
+        statement.bind(params);
+      }
+      statement.step();
       statement.free();
       
       saveDatabase();
       
       resolve({ lastID: null, changes: null });
     } catch (err) {
+      console.error('Database run error:', err);
       reject(err);
     }
   });
@@ -165,18 +174,24 @@ const run = (sql, params = []) => {
 const get = (sql, params = []) => {
   return new Promise((resolve, reject) => {
     try {
-      const statement = db.prepare(sql);
-      statement.bind(params);
-      
-      if (statement.step()) {
-        const row = statement.getAsObject();
-        statement.free();
-        resolve(row);
-      } else {
-        statement.free();
-        resolve(undefined);
+      if (!db) {
+        return reject(new Error('Database not initialized'));
       }
+      
+      const statement = db.prepare(sql);
+      if (params && params.length > 0) {
+        statement.bind(params);
+      }
+      
+      let result = undefined;
+      if (statement.step()) {
+        result = statement.getAsObject();
+      }
+      statement.free();
+      
+      resolve(result);
     } catch (err) {
+      console.error('Database get error:', err);
       reject(err);
     }
   });
@@ -185,23 +200,25 @@ const get = (sql, params = []) => {
 const all = (sql, params = []) => {
   return new Promise((resolve, reject) => {
     try {
-      const result = db.exec(sql, params);
-      if (result.length === 0) {
-        resolve([]);
-        return;
+      if (!db) {
+        return reject(new Error('Database not initialized'));
       }
       
-      const columns = result[0].columns;
-      const rows = result[0].values.map(values => {
-        const row = {};
-        columns.forEach((col, idx) => {
-          row[col] = values[idx];
-        });
-        return row;
-      });
+      const results = [];
+      const statement = db.prepare(sql);
       
-      resolve(rows);
+      if (params && params.length > 0) {
+        statement.bind(params);
+      }
+      
+      while (statement.step()) {
+        results.push(statement.getAsObject());
+      }
+      statement.free();
+      
+      resolve(results);
     } catch (err) {
+      console.error('Database all error:', err);
       reject(err);
     }
   });
